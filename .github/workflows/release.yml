@@ -1,4 +1,6 @@
 name: Release
+# Builds a review artifact on every repository. Only every-app/open-analytics
+# publishes upstream GitHub releases; forks never publish automatically.
 # Builds the app as `pnpm everyapp release` does and publishes
 # everyapp-release.tar.gz on a GitHub release: the asset
 # `pnpm everyapp install https://github.com/<owner>/<repo>` fetches from the
@@ -23,86 +25,136 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  pack:
     name: everyapp release
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      sha256: ${{ steps.release.outputs.sha256 }}
     env:
       # Vite's SSR build of a large app wants more than Node's default heap.
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # The tags, so a version that was released already gets a suffix.
-          fetch-depth: 0
-
-      - name: Setup pnpm
-        # The version is package.json's packageManager.
-        uses: pnpm/action-setup@v4
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "^22.18.0"
-          cache: pnpm
+
+      - name: Enable the pinned pnpm version
+        run: |
+          corepack enable
+          corepack install
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Pack the release
+        shell: bash
         run: pnpm exec everyapp release --json --out everyapp-release.tar.gz | tee release.ndjson
 
-      - name: Read the release
+      - name: Read and verify the release
         id: release
         run: |
           done=$(jq -c 'select(.type == "done")' release.ndjson | tail -n 1)
           test -n "$done"
-          echo "version=$(jq -r '.data.version' <<<"$done")" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(jq -r '.data.sha256' <<<"$done")" >> "$GITHUB_OUTPUT"
+          version=$(jq -er '.data.version' <<<"$done")
+          content_sha256=$(jq -er '.data.sha256' <<<"$done")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
+          [[ "$content_sha256" =~ ^[0-9a-f]{64}$ ]]
+          # The CLI hashes release contents; the download checksum hashes the gzip file.
+          tar -xOf everyapp-release.tar.gz ./release.json |
+            jq -e --arg version "$version" --arg content_sha256 "$content_sha256" \
+              '.kind == "app" and .version == $version and .sha256 == $content_sha256' > /dev/null
+          sha256=$(sha256sum everyapp-release.tar.gz)
+          sha256=${sha256%% *}
+          printf '%s  everyapp-release.tar.gz\n' "$sha256" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          git rev-parse HEAD > SOURCE_COMMIT
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          {
+            echo "Source commit: $(cat SOURCE_COMMIT)"
+            echo "everyapp-release.tar.gz SHA-256: $sha256"
+            echo "This run artifact is a review candidate; it does not install or deploy the app."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the tarball with the run
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: everyapp-release
-          path: everyapp-release.tar.gz
+          path: |
+            everyapp-release.tar.gz
+            SHA256SUMS
+            SOURCE_COMMIT
           if-no-files-found: error
 
+  publish:
+    name: publish upstream release
+    needs: pack
+    # Forks can verify and package source without publishing a GitHub release.
+    if: >-
+      github.repository == 'every-app/open-analytics' &&
+      (github.event_name == 'workflow_dispatch'
+      || github.ref_type == 'tag'
+      || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch))
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout release metadata
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          # The tags, so a version that was released already gets a suffix.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the verified package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: everyapp-release
+
+      - name: Verify the downloaded package
+        run: sha256sum --check SHA256SUMS
+
       - name: Choose the tag
-        if: github.event_name != 'pull_request'
         id: tag
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
         run: |
-          version="${{ steps.release.outputs.version }}"
           stamp="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-          if [ "${{ github.ref_type }}" = tag ]; then
-            tag="${{ github.ref_name }}"
-          elif [ "${{ github.event_name }}" = workflow_dispatch ]; then
-            tag="v$version-$stamp"
-          elif git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            tag="v$version-$stamp"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag="v$VERSION-$stamp"
+          elif git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            tag="v$VERSION-$stamp"
           else
-            tag="v$version"
+            tag="v$VERSION"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Publish the release
-        # A push to the default branch, a v* tag, or a dispatch (as a draft).
-        if: >-
-          github.event_name == 'workflow_dispatch'
-          || github.ref_type == 'tag'
-          || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
           DRAFT: ${{ github.event_name == 'workflow_dispatch' && '--draft' || '' }}
-          SHA256: ${{ steps.release.outputs.sha256 }}
+          SHA256: ${{ needs.pack.outputs.sha256 }}
         run: |
           {
             echo "Built from ${GITHUB_SHA} by the Release workflow."

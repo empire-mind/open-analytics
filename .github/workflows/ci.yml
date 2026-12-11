@@ -29,21 +29,24 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        # The version is package.json's packageManager.
-        uses: pnpm/action-setup@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # Pinned to 24.22.2. From 24.22.3, Node's SQLite (3.54) refuses the
           # ten-step funnel query that funnel-planner.test.ts runs ("VIEWs
           # and/or subqueries nested too deep"). The pin goes when the planner
           # is fixed. The tests also fail on Node 26.
           node-version: "24.22.2"
-          cache: pnpm
+
+      - name: Enable the pinned pnpm version
+        run: |
+          corepack enable
+          corepack install
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

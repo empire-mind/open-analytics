@@ -37,3 +37,7 @@ Development: [docs/development.md](docs/development.md). Self-hosting: [docs/sel
 ## Thanks
 
 OpenAnalytics is a fork of [InsightFlare](https://github.com/RavelloH/InsightFlare) by [RavelloH](https://github.com/RavelloH) (MIT). Thank you for building it. The original copyright and license are kept in [LICENSE](LICENSE).
+
+## EmpireMind source
+
+For maintenance of this fork, see [Source ownership and release checks](docs/maintainers/source-ownership.md).
