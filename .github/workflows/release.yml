@@ -71,8 +71,16 @@ jobs:
         run: |
           done=$(jq -c 'select(.type == "done")' release.ndjson | tail -n 1)
           test -n "$done"
-          version=$(jq -r '.data.version' <<<"$done")
-          sha256=$(jq -r '.data.sha256' <<<"$done")
+          version=$(jq -er '.data.version' <<<"$done")
+          content_sha256=$(jq -er '.data.sha256' <<<"$done")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
+          [[ "$content_sha256" =~ ^[0-9a-f]{64}$ ]]
+          # The CLI hashes release contents; the download checksum hashes the gzip file.
+          tar -xOf everyapp-release.tar.gz ./release.json |
+            jq -e --arg version "$version" --arg content_sha256 "$content_sha256" \
+              '.kind == "app" and .version == $version and .sha256 == $content_sha256' > /dev/null
+          sha256=$(sha256sum everyapp-release.tar.gz)
+          sha256=${sha256%% *}
           printf '%s  everyapp-release.tar.gz\n' "$sha256" > SHA256SUMS
           sha256sum --check SHA256SUMS
           git rev-parse HEAD > SOURCE_COMMIT
